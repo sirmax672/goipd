@@ -1,0 +1,88 @@
+openapi: 3.1.0
+info: { title: goipd API, version: 2.0.0 }
+servers: [{ url: 'http://localhost:8080' }]
+paths:
+  /v1/messages:
+    post:
+      summary: Queue an SMS
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          schema: { type: string, minLength: 1, maxLength: 255 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NewMessage' }
+      responses:
+        '202':
+          description: Queued or existing idempotent job
+          content: { application/json: { schema: { $ref: '#/components/schemas/Accepted' } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /v1/messages/{id}:
+    get:
+      summary: Read an SMS job
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Current job state
+          content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /health/live:
+    get: { responses: { '204': { description: Process alive } } }
+  /health/ready:
+    get:
+      responses:
+        '204': { description: Ready }
+        '503': { description: Database unavailable }
+  /metrics:
+    get: { responses: { '200': { description: Prometheus text exposition } } }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer }
+  schemas:
+    NewMessage:
+      type: object
+      additionalProperties: false
+      required: [gateway, line, transport, to, text]
+      properties:
+        gateway: { type: string }
+        line: { type: integer, minimum: 1, maximum: 65535 }
+        transport: { type: string, enum: [udp, http] }
+        to: { type: string, minLength: 1, maxLength: 64 }
+        text: { type: string, minLength: 1 }
+    Accepted:
+      type: object
+      required: [id, status]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [queued, sending, sent, failed] }
+    Job:
+      type: object
+      required: [id, status, gateway, line, transport, to, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [queued, sending, sent, failed] }
+        gateway: { type: string }
+        line: { type: integer }
+        transport: { type: string, enum: [udp, http] }
+        to: { type: string }
+        response: { type: [object, 'null'] }
+        error: { type: [string, 'null'] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    Error:
+      type: object
+      required: [code, message]
+      properties: { code: { type: string }, message: { type: string } }
+  responses:
+    Error:
+      description: Error response
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }

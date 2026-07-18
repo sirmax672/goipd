@@ -1,0 +1,5 @@
+target
+.git
+goipd.toml
+*.sqlite3*
+

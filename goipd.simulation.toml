@@ -1,0 +1,10 @@
+http_bind = "0.0.0.0:8080"
+udp_bind = "0.0.0.0:13333"
+database_path = "/var/lib/goipd/goipd.sqlite3"
+api_token = "env:GOIPD_API_TOKEN"
+queue_limit = 10000
+shutdown_grace_seconds = 30
+
+# `--simulate` injects the built-in `simulator` gateway and line at startup.
+# No physical gateway or webhook credentials are required for this stack.
+

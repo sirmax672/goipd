@@ -1,0 +1,28 @@
+http_bind = "0.0.0.0:8080"
+udp_bind = "0.0.0.0:333"
+database_path = "/var/lib/goipd/goipd.sqlite3"
+api_token = "env:GOIPD_API_TOKEN"
+queue_limit = 10000
+shutdown_grace_seconds = 30
+
+[[gateways]]
+name = "office"
+id = "c1"
+host = "192.168.0.11"
+event_password = "env:GOIPD_OFFICE_EVENT_PASSWORD"
+allowed_sources = ["192.168.0.11"]
+http_login = "admin"
+http_password = "env:GOIPD_OFFICE_HTTP_PASSWORD"
+timeout_seconds = 5
+status_poll_attempts = 10
+
+[[gateways.lines]]
+number = 1
+udp_port = 9991
+udp_password = "env:GOIPD_OFFICE_UDP_PASSWORD"
+http_enabled = true
+
+[[webhooks]]
+url = "https://example.internal/goip/events"
+secret = "env:GOIPD_WEBHOOK_SECRET"
+max_attempts = 12
