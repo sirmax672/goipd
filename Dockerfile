@@ -1,4 +1,4 @@
-FROM rust:1.85-bookworm AS builder
+FROM rust:1.97-bookworm AS builder
 ARG GOIPD_BUILD_REVISION=unknown
 ENV GOIPD_BUILD_REVISION=${GOIPD_BUILD_REVISION}
 WORKDIR /build

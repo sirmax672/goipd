@@ -55,11 +55,11 @@ pub async fn run_udp_listener(
             warn!(source=%source,gateway=%gateway.name,"invalid gateway password");
             continue;
         }
-        if let Some(ack) = packet.ack() {
-            if let Err(e) = socket.send_to(ack.as_bytes(), source).await {
-                error!(error=%e,source=%source,"cannot send ACK");
-                continue;
-            }
+        if let Some(ack) = packet.ack()
+            && let Err(e) = socket.send_to(ack.as_bytes(), source).await
+        {
+            error!(error=%e,source=%source,"cannot send ACK");
+            continue;
         }
         let data = json!({"source":source.to_string(),"raw":packet.raw,"message":packet.event});
         if let Err(e) = db

@@ -134,23 +134,22 @@ impl Db {
         queue_limit: u32,
     ) -> Result<Job> {
         let mut tx = self.pool.begin().await?;
-        if let Some(key) = idempotency_key {
-            if let Some(row) = sqlx::query("SELECT * FROM jobs WHERE idempotency_key=?")
+        if let Some(key) = idempotency_key
+            && let Some(row) = sqlx::query("SELECT * FROM jobs WHERE idempotency_key=?")
                 .bind(key)
                 .fetch_optional(tx.connection())
                 .await?
+        {
+            let existing = job_from_row(&row)?;
+            if existing.gateway == input.gateway
+                && existing.line == input.line
+                && existing.transport == input.transport
+                && existing.to == input.to
+                && existing.text == input.text
             {
-                let existing = job_from_row(&row)?;
-                if existing.gateway == input.gateway
-                    && existing.line == input.line
-                    && existing.transport == input.transport
-                    && existing.to == input.to
-                    && existing.text == input.text
-                {
-                    return Ok(existing);
-                }
-                return Err(Error::Conflict);
+                return Ok(existing);
             }
+            return Err(Error::Conflict);
         }
         let queued: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE status IN ('queued','sending')")

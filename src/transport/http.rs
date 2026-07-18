@@ -75,13 +75,14 @@ pub async fn send(job: &Job, gateway: &GatewayConfig, line: &LineConfig) -> Resu
             .map_err(sanitize_http_error)?;
         if response.status() == reqwest::StatusCode::OK {
             let xml = response.text().await.map_err(sanitize_http_error)?;
-            if let Ok(status) = parse_status(&xml, line.number) {
-                if status.id == id && status.status.eq_ignore_ascii_case("done") {
-                    if status.error.trim().is_empty() {
-                        return Ok(json!({"id":id,"raw":raw,"status":"sent"}));
-                    }
-                    return Err(Error::Gateway(status.error));
+            if let Ok(status) = parse_status(&xml, line.number)
+                && status.id == id
+                && status.status.eq_ignore_ascii_case("done")
+            {
+                if status.error.trim().is_empty() {
+                    return Ok(json!({"id":id,"raw":raw,"status":"sent"}));
                 }
+                return Err(Error::Gateway(status.error));
             }
         }
         if attempt < gateway.status_poll_attempts {

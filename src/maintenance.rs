@@ -44,11 +44,11 @@ pub async fn run(config: Arc<Config>, db: Db, metrics: Arc<Metrics>, cancel: Can
             }
             Err(error) => error!(%error, "maintenance cleanup failed"),
         }
-        if let Some(directory) = &config.maintenance.backup_directory {
-            if Instant::now() >= next_backup {
-                create_backup(&db, &metrics, directory, &config).await;
-                next_backup = Instant::now() + backup_interval;
-            }
+        if let Some(directory) = &config.maintenance.backup_directory
+            && Instant::now() >= next_backup
+        {
+            create_backup(&db, &metrics, directory, &config).await;
+            next_backup = Instant::now() + backup_interval;
         }
         tokio::select! {
             _ = cancel.cancelled() => return,

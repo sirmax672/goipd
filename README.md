@@ -4,7 +4,7 @@
 
 ## Run locally
 
-Rust 1.85 or newer is required.
+Rust 1.97 or newer is required.
 
 ```bash
 cp goipd.example.toml goipd.toml

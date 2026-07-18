@@ -2,7 +2,7 @@
 name = "goipd"
 version = "2.0.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.97"
 description = "Standalone service for sending and receiving SMS through GOIP gateways"
 license = "MIT"
 
