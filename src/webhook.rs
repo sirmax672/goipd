@@ -4,7 +4,7 @@ use std::{
 };
 
 use chrono::Utc;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use reqwest::Client;
 use secrecy::ExposeSecret;
 use sha2::Sha256;
@@ -89,7 +89,8 @@ pub async fn run(config: Arc<Config>, db: Db, metrics: Arc<Metrics>, cancel: Can
 }
 
 fn sign(secret: &[u8], timestamp: &str, body: &[u8]) -> String {
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret).expect("HMAC accepts any key size");
+    let mut mac =
+        <Hmac<Sha256> as KeyInit>::new_from_slice(secret).expect("HMAC accepts any key size");
     mac.update(timestamp.as_bytes());
     mac.update(b".");
     mac.update(body);

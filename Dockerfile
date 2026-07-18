@@ -1,6 +1,9 @@
 FROM rust:1.97-bookworm AS builder
 ARG GOIPD_BUILD_REVISION=unknown
 ENV GOIPD_BUILD_REVISION=${GOIPD_BUILD_REVISION}
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends cmake \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY migrations ./migrations
