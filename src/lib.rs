@@ -2,6 +2,7 @@ pub mod api;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod maintenance;
 pub mod metrics;
 pub mod protocol;
 pub mod runtime;

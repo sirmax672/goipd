@@ -24,6 +24,8 @@ pub enum Error {
     Http(#[from] reqwest::Error),
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
+    #[error("database migration error: {0}")]
+    Migration(#[from] sqlx::migrate::MigrateError),
     #[error("serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
     #[error("not found")]
@@ -34,6 +36,8 @@ pub enum Error {
     Conflict,
     #[error("queue limit reached")]
     QueueFull,
+    #[error("service temporarily unavailable: {0}")]
+    Unavailable(&'static str),
     #[error("invalid request: {0}")]
     Validation(String),
 }
@@ -64,10 +68,15 @@ impl IntoResponse for Error {
             Self::Validation(_) | Self::Protocol(_) => {
                 (StatusCode::BAD_REQUEST, "invalid_request", self.to_string())
             }
-            Self::Database(_) => (
+            Self::Database(_) | Self::Migration(_) => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "unavailable",
                 "service temporarily unavailable".into(),
+            ),
+            Self::Unavailable(_) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "unavailable",
+                self.to_string(),
             ),
             _ => (
                 StatusCode::INTERNAL_SERVER_ERROR,

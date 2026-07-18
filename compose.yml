@@ -24,6 +24,12 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/goipd", "healthcheck", "--url", "http://127.0.0.1:8080/health/ready"]
+      interval: 10s
+      timeout: 5s
+      start_period: 5s
+      retries: 3
 
 volumes:
   goipd-data:

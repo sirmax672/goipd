@@ -1,11 +1,16 @@
-use std::{path::Path, str::FromStr};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    str::FromStr,
+    time::Duration,
+};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{
-    Row, Sqlite, SqliteConnection, SqlitePool, Transaction,
-    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+    Connection, Row, Sqlite, SqliteConnection, SqlitePool, Transaction,
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteSynchronous},
 };
 use uuid::Uuid;
 
@@ -78,13 +83,29 @@ pub struct Delivery {
     pub attempts: u32,
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct CleanupResult {
+    pub jobs: u64,
+    pub events: u64,
+}
+
 impl Db {
     pub async fn connect(path: &Path, webhook_count: usize) -> Result<Self> {
+        Self::open(path, webhook_count, true).await
+    }
+
+    pub async fn connect_for_backup(path: &Path, webhook_count: usize) -> Result<Self> {
+        Self::open(path, webhook_count, false).await
+    }
+
+    async fn open(path: &Path, webhook_count: usize, recover: bool) -> Result<Self> {
         let options = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(true)
             .foreign_keys(true)
-            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Full)
+            .busy_timeout(Duration::from_secs(5));
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
             .connect_with(options)
@@ -93,47 +114,17 @@ impl Db {
             pool,
             webhook_count,
         };
-        db.migrate().await?;
-        sqlx::query("UPDATE jobs SET status='queued', updated_at=? WHERE status='sending'")
-            .bind(Utc::now())
-            .execute(&db.pool)
-            .await?;
+        sqlx::migrate!("./migrations").run(&db.pool).await?;
+        if recover {
+            sqlx::query("UPDATE jobs SET status='queued', updated_at=? WHERE status='sending'")
+                .bind(Utc::now())
+                .execute(&db.pool)
+                .await?;
+            sqlx::query("UPDATE webhook_deliveries SET status='pending' WHERE status='delivering'")
+                .execute(&db.pool)
+                .await?;
+        }
         Ok(db)
-    }
-
-    async fn migrate(&self) -> Result<()> {
-        sqlx::query(
-            "CREATE TABLE IF NOT EXISTS jobs (
-            id TEXT PRIMARY KEY, idempotency_key TEXT UNIQUE, status TEXT NOT NULL,
-            gateway TEXT NOT NULL, line INTEGER NOT NULL, transport TEXT NOT NULL,
-            destination TEXT NOT NULL, text TEXT NOT NULL, response TEXT, error TEXT,
-            created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-        )",
-        )
-        .execute(&self.pool)
-        .await?;
-        sqlx::query("CREATE INDEX IF NOT EXISTS jobs_status_created ON jobs(status, created_at)")
-            .execute(&self.pool)
-            .await?;
-        sqlx::query("CREATE TABLE IF NOT EXISTS events (
-            id TEXT PRIMARY KEY, event_type TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL
-        )").execute(&self.pool).await?;
-        sqlx::query(
-            "CREATE TABLE IF NOT EXISTS webhook_deliveries (
-            event_id TEXT NOT NULL REFERENCES events(id), webhook_index INTEGER NOT NULL,
-            status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
-            next_attempt_at TEXT NOT NULL, last_error TEXT,
-            PRIMARY KEY(event_id, webhook_index)
-        )",
-        )
-        .execute(&self.pool)
-        .await?;
-        sqlx::query(
-            "CREATE INDEX IF NOT EXISTS webhook_due ON webhook_deliveries(status, next_attempt_at)",
-        )
-        .execute(&self.pool)
-        .await?;
-        Ok(())
     }
 
     pub async fn enqueue(
@@ -296,20 +287,42 @@ impl Db {
     }
 
     pub async fn next_delivery(&self) -> Result<Option<Delivery>> {
-        let row = sqlx::query("SELECT d.event_id,d.webhook_index,d.attempts,e.payload FROM webhook_deliveries d JOIN events e ON e.id=d.event_id WHERE d.status='pending' AND d.next_attempt_at<=? ORDER BY d.next_attempt_at LIMIT 1")
-            .bind(Utc::now()).fetch_optional(&self.pool).await?;
-        row.map(|r| {
-            Ok(Delivery {
-                event_id: r
-                    .try_get::<String, _>("event_id")?
-                    .parse()
-                    .map_err(|e| Error::Protocol(format!("invalid event UUID: {e}")))?,
-                webhook_index: r.try_get::<i64, _>("webhook_index")? as usize,
-                payload: r.try_get("payload")?,
-                attempts: r.try_get::<i64, _>("attempts")? as u32,
-            })
-        })
-        .transpose()
+        let row = sqlx::query(
+            "UPDATE webhook_deliveries SET status='delivering' WHERE rowid=(SELECT rowid FROM webhook_deliveries WHERE status='pending' AND next_attempt_at<=? ORDER BY next_attempt_at LIMIT 1) AND status='pending' RETURNING event_id,webhook_index,attempts",
+        )
+        .bind(Utc::now())
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let event_id: Uuid = row
+            .try_get::<String, _>("event_id")?
+            .parse()
+            .map_err(|e| Error::Protocol(format!("invalid event UUID: {e}")))?;
+        let webhook_index = row.try_get::<i64, _>("webhook_index")? as usize;
+        let payload = match sqlx::query_scalar("SELECT payload FROM events WHERE id=?")
+            .bind(event_id.to_string())
+            .fetch_one(&self.pool)
+            .await
+        {
+            Ok(payload) => payload,
+            Err(error) => {
+                let _ = sqlx::query("UPDATE webhook_deliveries SET status='pending' WHERE event_id=? AND webhook_index=? AND status='delivering'")
+                    .bind(event_id.to_string())
+                    .bind(webhook_index as i64)
+                    .execute(&self.pool)
+                    .await;
+                return Err(error.into());
+            }
+        };
+        let delivery = Delivery {
+            event_id,
+            webhook_index,
+            payload,
+            attempts: row.try_get::<i64, _>("attempts")? as u32,
+        };
+        Ok(Some(delivery))
     }
 
     pub async fn delivery_succeeded(&self, delivery: &Delivery) -> Result<()> {
@@ -347,6 +360,116 @@ impl Db {
                 .fetch_one(&self.pool)
                 .await?,
         )
+    }
+
+    pub async fn pending_webhooks(&self) -> Result<i64> {
+        Ok(sqlx::query_scalar(
+            "SELECT COUNT(*) FROM webhook_deliveries WHERE status IN ('pending','delivering')",
+        )
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    pub async fn failed_webhooks(&self) -> Result<i64> {
+        Ok(
+            sqlx::query_scalar("SELECT COUNT(*) FROM webhook_deliveries WHERE status='failed'")
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
+    pub async fn database_bytes(&self) -> Result<i64> {
+        let page_count: i64 = sqlx::query_scalar("PRAGMA page_count")
+            .fetch_one(&self.pool)
+            .await?;
+        let page_size: i64 = sqlx::query_scalar("PRAGMA page_size")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(page_count.saturating_mul(page_size))
+    }
+
+    pub async fn oldest_queued_seconds(&self) -> Result<i64> {
+        let created: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT MIN(created_at) FROM jobs WHERE status IN ('queued','sending')",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(created.map_or(0, |value| (Utc::now() - value).num_seconds().max(0)))
+    }
+
+    pub async fn cleanup(&self, retention_days: u64, batch_size: u32) -> Result<CleanupResult> {
+        let cutoff = Utc::now() - chrono::Duration::days(retention_days as i64);
+        let mut tx = self.pool.begin().await?;
+        let jobs = sqlx::query(
+            "DELETE FROM jobs WHERE id IN (SELECT id FROM jobs WHERE status IN ('sent','failed') AND updated_at<? ORDER BY updated_at LIMIT ?)",
+        )
+        .bind(cutoff)
+        .bind(i64::from(batch_size))
+        .execute(tx.connection())
+        .await?
+        .rows_affected();
+        let event_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT e.id FROM events e WHERE e.created_at<? AND NOT EXISTS (SELECT 1 FROM webhook_deliveries d WHERE d.event_id=e.id AND d.status IN ('pending','delivering')) ORDER BY e.created_at LIMIT ?",
+        )
+        .bind(cutoff)
+        .bind(i64::from(batch_size))
+        .fetch_all(tx.connection())
+        .await?;
+        for id in &event_ids {
+            sqlx::query("DELETE FROM webhook_deliveries WHERE event_id=?")
+                .bind(id)
+                .execute(tx.connection())
+                .await?;
+            sqlx::query("DELETE FROM events WHERE id=?")
+                .bind(id)
+                .execute(tx.connection())
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(CleanupResult {
+            jobs,
+            events: event_ids.len() as u64,
+        })
+    }
+
+    pub async fn backup(&self, directory: &Path) -> Result<PathBuf> {
+        fs::create_dir_all(directory).map_err(Error::Io)?;
+        let timestamp = Utc::now().format("%Y%m%dT%H%M%SZ");
+        let nonce = Uuid::new_v4();
+        let final_path = directory.join(format!("goipd-{timestamp}-{nonce}.sqlite3"));
+        let temporary = directory.join(format!(".goipd-{timestamp}-{}.tmp", Uuid::new_v4()));
+        let temporary_string = temporary.to_string_lossy().into_owned();
+        let result: Result<()> = async {
+            sqlx::query("VACUUM INTO ?")
+                .bind(&temporary_string)
+                .execute(&self.pool)
+                .await?;
+            let options = SqliteConnectOptions::new()
+                .filename(&temporary)
+                .read_only(true);
+            let mut connection = SqliteConnection::connect_with(&options).await?;
+            let check: String = sqlx::query_scalar("PRAGMA quick_check")
+                .fetch_one(&mut connection)
+                .await?;
+            if check != "ok" {
+                return Err(Error::Protocol(format!(
+                    "backup integrity check failed: {check}"
+                )));
+            }
+            connection.close().await?;
+            fs::File::open(&temporary).map_err(Error::Io)?.sync_all()?;
+            fs::rename(&temporary, &final_path).map_err(Error::Io)?;
+            if let Ok(handle) = fs::File::open(directory) {
+                let _ = handle.sync_all();
+            }
+            Ok(())
+        }
+        .await;
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        result?;
+        Ok(final_path)
     }
 }
 
@@ -421,5 +544,92 @@ mod tests {
         drop(db);
         let db = Db::connect(&path, 1).await.unwrap();
         assert_eq!(db.get_job(first.id).await.unwrap().status, "queued");
+    }
+
+    #[tokio::test]
+    async fn webhook_delivery_is_claimed_once() {
+        let dir = tempdir().unwrap();
+        let db = Db::connect(&dir.path().join("test.db"), 1).await.unwrap();
+        db.publish_gateway_event("gateway.state", "g", None, json!({}))
+            .await
+            .unwrap();
+        let (left, right) = tokio::join!(db.next_delivery(), db.next_delivery());
+        assert_eq!(
+            usize::from(left.unwrap().is_some()) + usize::from(right.unwrap().is_some()),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn upgrades_a_legacy_database() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("legacy.db");
+        let mut connection =
+            SqliteConnection::connect(&format!("sqlite://{}?mode=rwc", path.to_string_lossy()))
+                .await
+                .unwrap();
+        sqlx::query("CREATE TABLE jobs (id TEXT PRIMARY KEY, idempotency_key TEXT UNIQUE, status TEXT NOT NULL, gateway TEXT NOT NULL, line INTEGER NOT NULL, transport TEXT NOT NULL, destination TEXT NOT NULL, text TEXT NOT NULL, response TEXT, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        connection.close().await.unwrap();
+        let db = Db::connect(&path, 0).await.unwrap();
+        db.ping().await.unwrap();
+        let applied: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(applied, 1);
+    }
+
+    #[tokio::test]
+    async fn cleanup_preserves_pending_deliveries() {
+        let dir = tempdir().unwrap();
+        let db = Db::connect(&dir.path().join("test.db"), 1).await.unwrap();
+        let input = NewJob {
+            gateway: "g".into(),
+            line: 1,
+            transport: Transport::Udp,
+            to: "001".into(),
+            text: "hello".into(),
+        };
+        let job = db.enqueue(&input, None, 10).await.unwrap();
+        let old = Utc::now() - chrono::Duration::days(100);
+        sqlx::query("UPDATE jobs SET status='sent',updated_at=? WHERE id=?")
+            .bind(old)
+            .bind(job.id.to_string())
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE events SET created_at=?")
+            .bind(old)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let result = db.cleanup(90, 100).await.unwrap();
+        assert_eq!(result.jobs, 1);
+        assert_eq!(result.events, 0);
+        let delivery = db.next_delivery().await.unwrap().unwrap();
+        db.delivery_succeeded(&delivery).await.unwrap();
+        assert_eq!(db.cleanup(90, 100).await.unwrap().events, 1);
+    }
+
+    #[tokio::test]
+    async fn backup_connection_does_not_requeue_live_work() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        let db = Db::connect(&path, 0).await.unwrap();
+        let input = NewJob {
+            gateway: "g".into(),
+            line: 1,
+            transport: Transport::Udp,
+            to: "001".into(),
+            text: "hello".into(),
+        };
+        let job = db.enqueue(&input, None, 10).await.unwrap();
+        db.claim_job().await.unwrap().unwrap();
+        let backup_connection = Db::connect_for_backup(&path, 0).await.unwrap();
+        backup_connection.ping().await.unwrap();
+        assert_eq!(db.get_job(job.id).await.unwrap().status, "sending");
     }
 }

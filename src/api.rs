@@ -1,17 +1,24 @@
-use std::sync::Arc;
+use std::{sync::Arc, sync::atomic::Ordering, time::Duration};
 
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    extract::{MatchedPath, Path, Request, State},
+    http::{HeaderMap, HeaderName, StatusCode},
+    middleware::{Next, from_fn_with_state},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use secrecy::ExposeSecret;
 use serde::Serialize;
 use subtle::ConstantTimeEq;
-use tower_http::{limit::RequestBodyLimitLayer, trace::TraceLayer};
+use tower_http::{
+    catch_panic::CatchPanicLayer,
+    limit::RequestBodyLimitLayer,
+    request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer},
+    trace::TraceLayer,
+};
+use tracing::info_span;
 use uuid::Uuid;
 
 use crate::{
@@ -29,14 +36,97 @@ pub struct AppState {
 }
 
 pub fn router(state: AppState) -> Router {
+    api_router(state.clone()).merge(management_router(state))
+}
+
+pub fn api_router(state: AppState) -> Router {
+    let request_id = HeaderName::from_static("x-request-id");
+    let concurrency = Arc::new(tokio::sync::Semaphore::new(
+        state.config.http_concurrency_limit,
+    ));
     Router::new()
         .route("/v1/messages", post(create_message))
         .route("/v1/messages/{id}", get(get_message))
+        .route_layer(from_fn_with_state(
+            state.metrics.clone(),
+            record_request_metrics,
+        ))
+        .route_layer(from_fn_with_state(
+            Duration::from_secs(state.config.http_timeout_seconds),
+            enforce_timeout,
+        ))
+        .route_layer(from_fn_with_state(concurrency, enforce_concurrency))
+        .layer(RequestBodyLimitLayer::new(64 * 1024))
+        .layer(
+            TraceLayer::new_for_http().make_span_with(|request: &axum::http::Request<Body>| {
+                let request_id = request
+                    .headers()
+                    .get("x-request-id")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or("unknown");
+                info_span!(
+                    "http_request",
+                    method = %request.method(),
+                    uri = %request.uri(),
+                    request_id
+                )
+            }),
+        )
+        .layer(PropagateRequestIdLayer::new(request_id.clone()))
+        .layer(SetRequestIdLayer::new(request_id, MakeRequestUuid))
+        .layer(CatchPanicLayer::new())
+        .with_state(state)
+}
+
+async fn enforce_concurrency(
+    State(slots): State<Arc<tokio::sync::Semaphore>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Ok(_permit) = slots.try_acquire_owned() else {
+        return Error::Unavailable("request concurrency limit reached").into_response();
+    };
+    next.run(request).await
+}
+
+async fn enforce_timeout(
+    State(timeout): State<Duration>,
+    request: Request,
+    next: Next,
+) -> Response {
+    match tokio::time::timeout(timeout, next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => Error::Unavailable("request timed out").into_response(),
+    }
+}
+
+async fn record_request_metrics(
+    State(metrics): State<Arc<Metrics>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let method = request.method().as_str().to_string();
+    let route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map_or("unknown", MatchedPath::as_str)
+        .to_string();
+    let started = std::time::Instant::now();
+    let response = next.run(request).await;
+    metrics.record_request(
+        &method,
+        &route,
+        response.status().as_u16(),
+        started.elapsed().as_micros() as u64,
+    );
+    response
+}
+
+pub fn management_router(state: AppState) -> Router {
+    Router::new()
         .route("/health/live", get(|| async { StatusCode::NO_CONTENT }))
         .route("/health/ready", get(readiness))
         .route("/metrics", get(metrics))
-        .layer(RequestBodyLimitLayer::new(64 * 1024))
-        .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
 
@@ -82,6 +172,9 @@ async fn get_message(
 }
 
 async fn readiness(State(state): State<AppState>) -> Response {
+    if !state.metrics.critical_tasks_healthy.load(Ordering::Relaxed) {
+        return (StatusCode::SERVICE_UNAVAILABLE, "critical task unavailable").into_response();
+    }
     match state.db.ping().await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(_) => (StatusCode::SERVICE_UNAVAILABLE, "database unavailable").into_response(),
@@ -89,12 +182,23 @@ async fn readiness(State(state): State<AppState>) -> Response {
 }
 
 async fn metrics(State(state): State<AppState>) -> Response {
-    let depth = state.db.queue_depth().await.unwrap_or(-1);
-    Response::builder()
-        .status(StatusCode::OK)
-        .header("content-type", "text/plain; version=0.0.4")
-        .body(Body::from(state.metrics.render(depth)))
-        .unwrap()
+    let values = tokio::try_join!(
+        state.db.queue_depth(),
+        state.db.oldest_queued_seconds(),
+        state.db.pending_webhooks(),
+        state.db.failed_webhooks(),
+        state.db.database_bytes(),
+    );
+    match values {
+        Ok((depth, oldest, pending, failed, bytes)) => Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "text/plain; version=0.0.4")
+            .body(Body::from(
+                state.metrics.render(depth, oldest, pending, failed, bytes),
+            ))
+            .unwrap(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
 }
 
 fn authenticate(headers: &HeaderMap, config: &Config) -> Result<()> {
@@ -151,7 +255,7 @@ struct JobAccepted {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{GatewayConfig, LineConfig};
+    use crate::config::{GatewayConfig, LineConfig, MaintenanceConfig};
     use axum::{body::to_bytes, http::Request};
     use secrecy::SecretString;
     use std::{net::IpAddr, path::PathBuf};
@@ -162,10 +266,14 @@ mod tests {
         Config {
             http_bind: "127.0.0.1:0".parse().unwrap(),
             udp_bind: "127.0.0.1:0".parse().unwrap(),
+            management_bind: None,
             database_path: path,
             api_token: SecretString::from("token"),
             queue_limit: 10,
             shutdown_grace_seconds: 1,
+            http_timeout_seconds: 15,
+            http_concurrency_limit: 10,
+            maintenance: MaintenanceConfig::default(),
             gateways: vec![GatewayConfig {
                 name: "g".into(),
                 id: "id".into(),
@@ -222,6 +330,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert!(response.headers().contains_key("x-request-id"));
         assert!(
             to_bytes(response.into_body(), usize::MAX)
                 .await

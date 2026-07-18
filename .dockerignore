@@ -1,5 +1,6 @@
 target
 .git
 goipd.toml
+.env
+secrets
 *.sqlite3*
-

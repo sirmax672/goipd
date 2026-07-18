@@ -1,0 +1,58 @@
+services:
+  goipd:
+    image: "ghcr.io/rustedbytes/goipd:${GOIPD_VERSION:?set GOIPD_VERSION to an immutable release tag}"
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      GOIPD_CONFIG: /etc/goipd/goipd.toml
+      RUST_LOG: "${RUST_LOG:-goipd=info,tower_http=info}"
+    ports:
+      - "127.0.0.1:${GOIPD_HTTP_PORT:-8080}:8080/tcp"
+      - "${GOIPD_UDP_PORT:-13333}:13333/udp"
+    volumes:
+      - ./goipd.production.toml:/etc/goipd/goipd.toml:ro,Z
+      - goipd-data:/var/lib/goipd
+      - goipd-backups:/var/backups/goipd
+    secrets:
+      - goipd_api_token
+      - goipd_office_event_password
+      - goipd_office_udp_password
+      - goipd_office_http_password
+      - goipd_webhook_secret
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    mem_limit: "${GOIPD_MEMORY_LIMIT:-512m}"
+    cpus: "${GOIPD_CPU_LIMIT:-1.0}"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/goipd", "healthcheck", "--url", "http://127.0.0.1:9090/health/ready"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+secrets:
+  goipd_api_token:
+    file: "${GOIPD_API_TOKEN_FILE:-./secrets/api-token}"
+  goipd_office_event_password:
+    file: "${GOIPD_OFFICE_EVENT_PASSWORD_FILE:-./secrets/office-event-password}"
+  goipd_office_udp_password:
+    file: "${GOIPD_OFFICE_UDP_PASSWORD_FILE:-./secrets/office-udp-password}"
+  goipd_office_http_password:
+    file: "${GOIPD_OFFICE_HTTP_PASSWORD_FILE:-./secrets/office-http-password}"
+  goipd_webhook_secret:
+    file: "${GOIPD_WEBHOOK_SECRET_FILE:-./secrets/webhook-secret}"
+
+volumes:
+  goipd-data:
+  goipd-backups:

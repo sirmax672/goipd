@@ -1,0 +1,40 @@
+http_bind = "0.0.0.0:8080"
+management_bind = "127.0.0.1:9090"
+udp_bind = "0.0.0.0:13333"
+database_path = "/var/lib/goipd/goipd.sqlite3"
+api_token = "file:/run/secrets/goipd_api_token"
+queue_limit = 10000
+shutdown_grace_seconds = 30
+http_timeout_seconds = 15
+http_concurrency_limit = 100
+
+[maintenance]
+backup_directory = "/var/backups/goipd"
+backup_interval_seconds = 86400
+backup_daily_copies = 7
+backup_weekly_copies = 4
+retention_days = 90
+interval_seconds = 3600
+cleanup_batch_size = 1000
+
+[[gateways]]
+name = "office"
+id = "c1"
+host = "192.168.0.11"
+event_password = "file:/run/secrets/goipd_office_event_password"
+allowed_sources = ["192.168.0.11"]
+http_login = "admin"
+http_password = "file:/run/secrets/goipd_office_http_password"
+timeout_seconds = 5
+status_poll_attempts = 10
+
+[[gateways.lines]]
+number = 1
+udp_port = 9991
+udp_password = "file:/run/secrets/goipd_office_udp_password"
+http_enabled = true
+
+[[webhooks]]
+url = "https://example.internal/goip/events"
+secret = "file:/run/secrets/goipd_webhook_secret"
+max_attempts = 12

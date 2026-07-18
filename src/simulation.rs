@@ -201,7 +201,7 @@ mod tests {
     use uuid::Uuid;
 
     use crate::{
-        config::Config,
+        config::{Config, MaintenanceConfig},
         db::{Job, Transport},
         transport,
     };
@@ -213,10 +213,14 @@ mod tests {
         let mut config = Config {
             http_bind: "127.0.0.1:0".parse().unwrap(),
             udp_bind: "127.0.0.1:0".parse().unwrap(),
+            management_bind: None,
             database_path: PathBuf::from("unused"),
             api_token: SecretString::from("token"),
             queue_limit: 10,
             shutdown_grace_seconds: 1,
+            http_timeout_seconds: 15,
+            http_concurrency_limit: 10,
+            maintenance: MaintenanceConfig::default(),
             gateways: vec![],
             webhooks: vec![],
         };

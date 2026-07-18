@@ -119,7 +119,7 @@ pub async fn run_job_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{GatewayConfig, LineConfig, WebhookConfig};
+    use crate::config::{GatewayConfig, LineConfig, MaintenanceConfig, WebhookConfig};
     use secrecy::SecretString;
     use std::{net::IpAddr, path::PathBuf, sync::atomic::Ordering};
     use tempfile::tempdir;
@@ -129,10 +129,14 @@ mod tests {
         Config {
             http_bind: "127.0.0.1:0".parse().unwrap(),
             udp_bind,
+            management_bind: None,
             database_path: path,
             api_token: SecretString::from("token"),
             queue_limit: 10,
             shutdown_grace_seconds: 1,
+            http_timeout_seconds: 15,
+            http_concurrency_limit: 10,
+            maintenance: MaintenanceConfig::default(),
             gateways: vec![GatewayConfig {
                 name: "office".into(),
                 id: "c1".into(),
