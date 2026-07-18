@@ -1,5 +1,7 @@
 # goipd
 
+[![CI](https://github.com/RustedBytes/goipd/actions/workflows/ci.yml/badge.svg)](https://github.com/RustedBytes/goipd/actions/workflows/ci.yml)
+
 `goipd` is a standalone Rust service for Hybertone/Dbltek GOIP1, GOIP4, GOIP8, and GOIP16 gateways. It receives authenticated gateway events over UDP, sends SMS using GOIP's UDP or HTTP protocols, stores asynchronous jobs in SQLite, and delivers signed webhooks.
 
 ## Run locally
