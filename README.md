@@ -62,6 +62,8 @@ podman compose -f compose.production.yml up -d
 
 Edit the gateway address, IDs, sources, and webhook URL before starting. The published UDP port defaults to `127.0.0.1:13333`. To receive events from a physical gateway, set `GOIPD_UDP_HOST_IP` to the host's LAN or VPN address reachable from the gateway, and point the gateway at that address and `GOIPD_UDP_PORT` (default `13333`). Limit UDP ingress to the gateway or its tunnel with the host firewall and configure the gateway's source address in `allowed_sources`. The GoIP UDP protocol carries credentials and event contents in clear text, so use a trusted network or an encrypted tunnel. TCP `8080` is bound to host loopback for a TLS reverse proxy. The management listener remains inside the container on `127.0.0.1:9090`.
 
+Set `GOIPD_IMAGE` to use a locally built or separately published image, such as a test build from a fork. The default image comes from `ghcr.io/rustedbytes/goipd` and uses the `GOIPD_VERSION` tag.
+
 Validate configuration and create an immediate snapshot with:
 
 ```bash

@@ -1,6 +1,6 @@
 services:
   goipd:
-    image: "ghcr.io/rustedbytes/goipd:${GOIPD_VERSION:?set GOIPD_VERSION to an immutable release tag}"
+    image: "${GOIPD_IMAGE:-ghcr.io/rustedbytes/goipd:${GOIPD_VERSION:?set GOIPD_VERSION to an immutable release tag}}"
     restart: unless-stopped
     stop_grace_period: 30s
     environment:
