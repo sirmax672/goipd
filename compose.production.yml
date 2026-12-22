@@ -8,7 +8,10 @@ services:
       RUST_LOG: "${RUST_LOG:-goipd=info,tower_http=info}"
     ports:
       - "127.0.0.1:${GOIPD_HTTP_PORT:-8080}:8080/tcp"
-      - "${GOIPD_UDP_PORT:-13333}:13333/udp"
+      - target: 13333
+        published: "${GOIPD_UDP_PORT:-13333}"
+        host_ip: "${GOIPD_UDP_HOST_IP:-127.0.0.1}"
+        protocol: udp
     volumes:
       - ./goipd.production.toml:/etc/goipd/goipd.toml:ro,Z
       - goipd-data:/var/lib/goipd

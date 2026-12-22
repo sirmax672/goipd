@@ -68,13 +68,16 @@ components:
       required: [id, status]
       properties:
         id: { type: string, format: uuid }
-        status: { type: string, enum: [queued, sending, sent, failed] }
+        status: { type: string, enum: [queued, sending, sent, failed, uncertain] }
     Job:
       type: object
       required: [id, status, gateway, line, transport, to, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
-        status: { type: string, enum: [queued, sending, sent, failed] }
+        status:
+          type: string
+          enum: [queued, sending, sent, failed, uncertain]
+          description: An uncertain send was interrupted and may already have been accepted by the gateway.
         gateway: { type: string }
         line: { type: integer }
         transport: { type: string, enum: [udp, http] }

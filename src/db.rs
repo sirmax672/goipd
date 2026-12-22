@@ -116,15 +116,38 @@ impl Db {
         };
         sqlx::migrate!("./migrations").run(&db.pool).await?;
         if recover {
-            sqlx::query("UPDATE jobs SET status='queued', updated_at=? WHERE status='sending'")
-                .bind(Utc::now())
-                .execute(&db.pool)
-                .await?;
-            sqlx::query("UPDATE webhook_deliveries SET status='pending' WHERE status='delivering'")
-                .execute(&db.pool)
-                .await?;
+            db.recover_interrupted_work().await?;
         }
         Ok(db)
+    }
+
+    async fn recover_interrupted_work(&self) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        let reason = "GoIP may have accepted the SMS before the service stopped";
+        let interrupted: Vec<(String, String, u16)> = sqlx::query_as(
+            "UPDATE jobs SET status='uncertain', error=?, updated_at=? \
+             WHERE status='sending' RETURNING id,gateway,line",
+        )
+        .bind(reason)
+        .bind(Utc::now())
+        .fetch_all(tx.connection())
+        .await?;
+        sqlx::query("UPDATE webhook_deliveries SET status='pending' WHERE status='delivering'")
+            .execute(tx.connection())
+            .await?;
+        for (id, gateway, line) in interrupted {
+            self.insert_event(
+                &mut tx,
+                "message.status.changed",
+                &gateway,
+                Some(line),
+                json!({"message_id":id,"status":"uncertain","response":null,"error":reason}),
+                None,
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     pub async fn enqueue(
@@ -168,6 +191,7 @@ impl Db {
             &input.gateway,
             Some(input.line),
             json!({"message_id":id,"status":"queued"}),
+            None,
         )
         .await?;
         tx.commit().await?;
@@ -241,6 +265,7 @@ impl Db {
             &job.gateway,
             Some(job.line),
             json!({"message_id":job.id,"status":status,"response":response,"error":error}),
+            None,
         )
         .await?;
         tx.commit().await?;
@@ -254,8 +279,20 @@ impl Db {
         line: Option<u16>,
         data: Value,
     ) -> Result<()> {
+        self.publish_gateway_event_with_receipt(event_type, gateway, line, data, None)
+            .await
+    }
+
+    pub(crate) async fn publish_gateway_event_with_receipt(
+        &self,
+        event_type: &str,
+        gateway: &str,
+        line: Option<u16>,
+        data: Value,
+        receipt_key: Option<&str>,
+    ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
-        self.insert_event(&mut tx, event_type, gateway, line, data)
+        self.insert_event(&mut tx, event_type, gateway, line, data, receipt_key)
             .await?;
         tx.commit().await?;
         Ok(())
@@ -268,21 +305,29 @@ impl Db {
         gateway: &str,
         line: Option<u16>,
         data: Value,
-    ) -> Result<Uuid> {
+        receipt_key: Option<&str>,
+    ) -> Result<()> {
         let id = Uuid::new_v4();
         let now = Utc::now();
         let payload = json!({"event_id":id,"event_type":event_type,"occurred_at":now,"gateway":gateway,"line":line,"data":data}).to_string();
-        sqlx::query("INSERT INTO events(id,event_type,payload,created_at) VALUES(?,?,?,?)")
-            .bind(id.to_string())
-            .bind(event_type)
-            .bind(&payload)
-            .bind(now)
-            .execute(tx.connection())
-            .await?;
+        let inserted = sqlx::query(
+            "INSERT INTO events(id,event_type,payload,created_at,receipt_key) VALUES(?,?,?,?,?) \
+             ON CONFLICT(receipt_key) DO NOTHING",
+        )
+        .bind(id.to_string())
+        .bind(event_type)
+        .bind(&payload)
+        .bind(now)
+        .bind(receipt_key)
+        .execute(tx.connection())
+        .await?;
+        if inserted.rows_affected() == 0 {
+            return Ok(());
+        }
         for index in 0..self.webhook_count {
             sqlx::query("INSERT INTO webhook_deliveries(event_id,webhook_index,next_attempt_at) VALUES(?,?,?)").bind(id.to_string()).bind(index as i64).bind(now).execute(tx.connection()).await?;
         }
-        Ok(id)
+        Ok(())
     }
 
     pub async fn next_delivery(&self) -> Result<Option<Delivery>> {
@@ -400,7 +445,7 @@ impl Db {
         let cutoff = Utc::now() - chrono::Duration::days(retention_days as i64);
         let mut tx = self.pool.begin().await?;
         let jobs = sqlx::query(
-            "DELETE FROM jobs WHERE id IN (SELECT id FROM jobs WHERE status IN ('sent','failed') AND updated_at<? ORDER BY updated_at LIMIT ?)",
+            "DELETE FROM jobs WHERE id IN (SELECT id FROM jobs WHERE status IN ('sent','failed','uncertain') AND updated_at<? ORDER BY updated_at LIMIT ?)",
         )
         .bind(cutoff)
         .bind(i64::from(batch_size))
@@ -540,9 +585,26 @@ mod tests {
         ));
         let claimed = db.claim_job().await.unwrap().unwrap();
         assert_eq!(claimed.status, "sending");
+        let second = db.enqueue(&input, Some("second"), 10).await.unwrap();
         drop(db);
         let db = Db::connect(&path, 1).await.unwrap();
-        assert_eq!(db.get_job(first.id).await.unwrap().status, "queued");
+        assert_eq!(db.get_job(first.id).await.unwrap().status, "uncertain");
+        assert_eq!(
+            db.enqueue(&input, Some("key"), 10).await.unwrap().id,
+            first.id
+        );
+        assert_eq!(db.claim_job().await.unwrap().unwrap().id, second.id);
+        assert!(db.claim_job().await.unwrap().is_none());
+        let mut recovered_events = 0;
+        while let Some(delivery) = db.next_delivery().await.unwrap() {
+            let payload: Value = serde_json::from_str(&delivery.payload).unwrap();
+            if payload["data"]["status"] == "uncertain" {
+                assert_eq!(payload["data"]["message_id"], first.id.to_string());
+                recovered_events += 1;
+            }
+            db.delivery_succeeded(&delivery).await.unwrap();
+        }
+        assert_eq!(recovered_events, 1);
     }
 
     #[tokio::test]
@@ -578,7 +640,7 @@ mod tests {
             .fetch_one(&db.pool)
             .await
             .unwrap();
-        assert_eq!(applied, 1);
+        assert_eq!(applied, 2);
     }
 
     #[tokio::test]

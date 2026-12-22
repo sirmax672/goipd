@@ -26,7 +26,7 @@ curl --fail-with-body http://127.0.0.1:8080/v1/messages \
   -d '{"gateway":"office","line":1,"transport":"udp","to":"+380000000000","text":"Hello"}'
 ```
 
-Poll `GET /v1/messages/{id}` with the same bearer token. `GET /health/live`, `GET /health/ready`, and `GET /metrics` are unauthenticated and should be network-restricted. Terminate TLS at a reverse proxy.
+Poll `GET /v1/messages/{id}` with the same bearer token. A restart marks interrupted sends as `uncertain` and publishes a `message.status.changed` event. Check whether the gateway accepted the SMS before submitting a new job. Retrying the original request with its `Idempotency-Key` returns the existing job. `GET /health/live`, `GET /health/ready`, and `GET /metrics` are unauthenticated and should be network-restricted. Terminate TLS at a reverse proxy.
 
 ## Run with Docker Compose
 
@@ -41,7 +41,7 @@ podman compose up --build -d
 podman-compose up --build -d
 ```
 
-Follow startup logs with the matching Compose command and stop cleanly with `compose down`. SQLite data is retained in the `goipd-data` named volume; `compose down -v` intentionally deletes that data. The stack publishes HTTP on port `8080` and simulated inbound UDP on unprivileged port `13333` by default, both configurable in `.env`.
+Follow startup logs with the matching Compose command and stop cleanly with `compose down`. SQLite data is retained in the `goipd-data` named volume. Running `compose down -v` deletes that data. The stack publishes HTTP on port `8080` and simulated inbound UDP on `127.0.0.1:13333` by default. Both ports are configurable in `.env`.
 
 ## Production deployment
 
@@ -60,7 +60,7 @@ podman compose -f compose.production.yml config
 podman compose -f compose.production.yml up -d
 ```
 
-Edit the gateway address, IDs, sources, and webhook URL before starting. Configure physical gateways to send inbound events to host UDP `13333`. TCP `8080` is bound to host loopback for a TLS reverse proxy; the management listener remains inside the container on `127.0.0.1:9090`.
+Edit the gateway address, IDs, sources, and webhook URL before starting. The published UDP port defaults to `127.0.0.1:13333`. To receive events from a physical gateway, set `GOIPD_UDP_HOST_IP` to the host's LAN or VPN address reachable from the gateway, and point the gateway at that address and `GOIPD_UDP_PORT` (default `13333`). Limit UDP ingress to the gateway or its tunnel with the host firewall and configure the gateway's source address in `allowed_sources`. The GoIP UDP protocol carries credentials and event contents in clear text, so use a trusted network or an encrypted tunnel. TCP `8080` is bound to host loopback for a TLS reverse proxy. The management listener remains inside the container on `127.0.0.1:9090`.
 
 Validate configuration and create an immediate snapshot with:
 
@@ -103,7 +103,7 @@ The Compose stack already supplies `--simulate`. The regular SQLite, API, metric
 
 ## Gateway events
 
-Configure GOIP to send events to `udp_bind`. Packets are accepted only when `id`, source IP, and `pass`/`password` match the inventory. Valid `REQ`, `STATE`, `RECORD`, `HANGUP`, `RECEIVE`, and `DELIVER` packets are acknowledged and durably published. Invalid packets receive no ACK. Phone and device identifiers remain strings, and credentials are redacted from storage, API output, logs, and webhooks.
+Configure GOIP to send events to `udp_bind`. Packets are accepted only when `id`, source IP, and `pass`/`password` match the inventory. Valid `REQ`, `STATE`, `RECORD`, `HANGUP`, `RECEIVE`, and `DELIVER` packets are acknowledged after SQLite commits the event. Repeated SMS receipts with the same gateway ID, sequence, sender, and text reuse the stored event while it is retained. Invalid packets receive no ACK. Phone and device identifiers remain strings, and credentials are redacted from storage, API output, logs, and webhooks.
 
 ## Webhooks
 
