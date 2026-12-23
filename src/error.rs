@@ -18,6 +18,8 @@ pub enum Error {
     Gateway(String),
     #[error("gateway timeout during {0}")]
     Timeout(&'static str),
+    #[error("SMS may have been accepted by the gateway during {0}")]
+    SendUncertain(&'static str),
     #[error("transport error: {0}")]
     Io(#[from] std::io::Error),
     #[error("HTTP transport error: {0}")]

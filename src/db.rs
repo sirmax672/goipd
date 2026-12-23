@@ -75,6 +75,16 @@ pub struct Job {
     pub updated_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct IncomingSms {
+    pub cursor: i64,
+    pub event_id: String,
+    pub received_at: DateTime<Utc>,
+    pub gateway: String,
+    pub from: Option<String>,
+    pub text: Option<String>,
+}
+
 #[derive(Debug)]
 pub struct Delivery {
     pub event_id: Uuid,
@@ -243,6 +253,10 @@ impl Db {
         self.transition(job, "failed", None, Some(error)).await
     }
 
+    pub(crate) async fn mark_job_uncertain(&self, job: &Job, error: String) -> Result<()> {
+        self.transition(job, "uncertain", None, Some(error)).await
+    }
+
     async fn transition(
         &self,
         job: &Job,
@@ -328,6 +342,21 @@ impl Db {
             sqlx::query("INSERT INTO webhook_deliveries(event_id,webhook_index,next_attempt_at) VALUES(?,?,?)").bind(id.to_string()).bind(index as i64).bind(now).execute(tx.connection()).await?;
         }
         Ok(())
+    }
+
+    pub async fn incoming_sms(&self, after: i64, limit: i64) -> Result<Vec<IncomingSms>> {
+        Ok(sqlx::query_as(
+            r#"SELECT i.cursor, e.id AS event_id, e.created_at AS received_at,
+                      json_extract(e.payload, '$.gateway') AS gateway,
+                      json_extract(e.payload, '$.data.message.attributes.source_number') AS "from",
+                      json_extract(e.payload, '$.data.message.attributes.message') AS text
+               FROM inbox_cursors i JOIN events e ON e.id = i.event_id
+               WHERE i.cursor > ? ORDER BY i.cursor LIMIT ?"#,
+        )
+        .bind(after)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     pub async fn next_delivery(&self) -> Result<Option<Delivery>> {
@@ -555,6 +584,41 @@ mod tests {
     use tempfile::tempdir;
 
     #[tokio::test]
+    async fn inbox_cursor_advances_after_deduplication_and_retention() {
+        let dir = tempdir().unwrap();
+        let db = Db::connect(&dir.path().join("test.db"), 0).await.unwrap();
+        let data = json!({"message":{"attributes":{"source_number":"123","message":"Привет"}}});
+        for _ in 0..2 {
+            db.publish_gateway_event_with_receipt(
+                "gateway.receive",
+                "g",
+                None,
+                data.clone(),
+                Some("same"),
+            )
+            .await
+            .unwrap();
+        }
+        db.publish_gateway_event("gateway.request", "g", None, json!({}))
+            .await
+            .unwrap();
+        let page = db.incoming_sms(0, 10).await.unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].from.as_deref(), Some("123"));
+        assert_eq!(page[0].text.as_deref(), Some("Привет"));
+        let cursor = page[0].cursor;
+        assert!(db.incoming_sms(cursor, 10).await.unwrap().is_empty());
+        sqlx::query("DELETE FROM events")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        db.publish_gateway_event("gateway.receive", "g", None, data)
+            .await
+            .unwrap();
+        assert!(db.incoming_sms(cursor, 1).await.unwrap()[0].cursor > cursor);
+    }
+
+    #[tokio::test]
     async fn jobs_are_idempotent_and_restart_safe() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("test.db");
@@ -640,7 +704,7 @@ mod tests {
             .fetch_one(&db.pool)
             .await
             .unwrap();
-        assert_eq!(applied, 2);
+        assert_eq!(applied, 3);
     }
 
     #[tokio::test]

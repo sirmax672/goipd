@@ -50,8 +50,20 @@ pub async fn send(job: &Job, gateway: &GatewayConfig, line: &LineConfig) -> Resu
         ])
         .send()
         .await
-        .map_err(sanitize_http_error)?;
+        .map_err(|error| {
+            if error.is_builder() || error.is_connect() {
+                Error::Gateway(format!(
+                    "GOIP HTTP connection failed: {}",
+                    error.without_url()
+                ))
+            } else {
+                Error::SendUncertain("HTTP submission")
+            }
+        })?;
     if response.status() != reqwest::StatusCode::OK {
+        if !matches!(response.status().as_u16(), 400 | 401 | 403 | 404 | 405) {
+            return Err(Error::SendUncertain("HTTP submission reply"));
+        }
         return Err(Error::Gateway(format!(
             "GOIP HTTP send returned {}",
             response.status()
@@ -60,7 +72,7 @@ pub async fn send(job: &Job, gateway: &GatewayConfig, line: &LineConfig) -> Resu
     let raw = response
         .text()
         .await
-        .map_err(sanitize_http_error)?
+        .map_err(|_| Error::SendUncertain("HTTP submission reply"))?
         .trim()
         .to_string();
     let id = parse_send_response(&raw)?;
@@ -72,9 +84,12 @@ pub async fn send(job: &Job, gateway: &GatewayConfig, line: &LineConfig) -> Resu
             .query(&[("u", login.as_str()), ("p", password.expose_secret())])
             .send()
             .await
-            .map_err(sanitize_http_error)?;
+            .map_err(|_| Error::SendUncertain("HTTP status polling"))?;
         if response.status() == reqwest::StatusCode::OK {
-            let xml = response.text().await.map_err(sanitize_http_error)?;
+            let xml = response
+                .text()
+                .await
+                .map_err(|_| Error::SendUncertain("HTTP status polling"))?;
             if let Ok(status) = parse_status(&xml, line.number)
                 && status.id == id
                 && status.status.eq_ignore_ascii_case("done")
@@ -89,17 +104,16 @@ pub async fn send(job: &Job, gateway: &GatewayConfig, line: &LineConfig) -> Resu
             sleep(std::time::Duration::from_secs(1)).await;
         }
     }
-    Err(Error::Timeout("HTTP status polling"))
-}
-
-fn sanitize_http_error(error: reqwest::Error) -> Error {
-    Error::Gateway(format!("GOIP HTTP request failed: {}", error.without_url()))
+    Err(Error::SendUncertain("HTTP status polling"))
 }
 
 fn parse_send_response(response: &str) -> Result<String> {
     let lower = response.to_ascii_lowercase();
-    if lower.contains("error") || !lower.contains("sending") {
-        return Err(Error::Gateway(response.to_string()));
+    if lower.starts_with("error") {
+        return Err(Error::Gateway("GOIP rejected the HTTP submission".into()));
+    }
+    if !lower.starts_with("sending") {
+        return Err(Error::SendUncertain("HTTP submission reply"));
     }
     response
         .split_whitespace()
@@ -107,7 +121,7 @@ fn parse_send_response(response: &str) -> Result<String> {
         .and_then(|v| v.split_once(':'))
         .filter(|(key, _)| key.eq_ignore_ascii_case("id"))
         .map(|(_, id)| id.to_string())
-        .ok_or_else(|| Error::Gateway("SMS ID not found in response".into()))
+        .ok_or(Error::SendUncertain("HTTP submission reply"))
 }
 
 struct Status {

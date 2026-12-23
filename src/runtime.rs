@@ -13,6 +13,7 @@ use tracing::{error, info, warn};
 use crate::{
     config::Config,
     db::Db,
+    error::Error,
     metrics::Metrics,
     protocol::{GoipEvent, ParsedPacket},
     transport,
@@ -112,6 +113,12 @@ pub async fn run_job_worker(
                         metrics.jobs_sent.fetch_add(1, Ordering::Relaxed);
                         if let Err(e) = db.finish_job(&job, response).await {
                             error!(job_id=%job.id,error=%e,"cannot finish job");
+                        }
+                    }
+                    Err(e @ Error::SendUncertain(_)) => {
+                        warn!(job_id=%job.id,error=%e,"SMS outcome is uncertain");
+                        if let Err(db_error) = db.mark_job_uncertain(&job, e.to_string()).await {
+                            error!(job_id=%job.id,error=%db_error,"cannot record uncertain SMS outcome");
                         }
                     }
                     Err(e) => {
@@ -225,7 +232,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(&buffer[..size], b"RECEIVE 7 OK");
+        assert_eq!(&buffer[..size], b"RECEIVE 7 OK\n");
         let delivery = db.next_delivery().await.unwrap().unwrap();
         assert!(delivery.payload.contains("gateway.receive"));
         assert!(!delivery.payload.contains("event-pass"));
@@ -234,7 +241,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(&buffer[..size], b"RECEIVE 7 OK");
+        assert_eq!(&buffer[..size], b"RECEIVE 7 OK\n");
         assert!(db.next_delivery().await.unwrap().is_none());
         client
             .send_to(b"STATE:8;id:c1;password:wrong", address)

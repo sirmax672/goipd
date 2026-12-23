@@ -3,14 +3,14 @@ use std::{sync::Arc, sync::atomic::Ordering, time::Duration};
 use axum::{
     Json, Router,
     body::Body,
-    extract::{MatchedPath, Path, Request, State},
+    extract::{MatchedPath, Path, Query, Request, State},
     http::{HeaderMap, HeaderName, StatusCode},
     middleware::{Next, from_fn_with_state},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use secrecy::ExposeSecret;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use tower_http::{
     catch_panic::CatchPanicLayer,
@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 use crate::{
     config::Config,
-    db::{Db, Job, NewJob, Transport},
+    db::{Db, IncomingSms, Job, NewJob, Transport},
     error::{Error, Result},
     metrics::Metrics,
 };
@@ -47,6 +47,7 @@ pub fn api_router(state: AppState) -> Router {
     Router::new()
         .route("/v1/messages", post(create_message))
         .route("/v1/messages/{id}", get(get_message))
+        .route("/v1/inbox", get(get_inbox))
         .route_layer(from_fn_with_state(
             state.metrics.clone(),
             record_request_metrics,
@@ -171,6 +172,42 @@ async fn get_message(
     Ok(Json(state.db.get_job(id).await?))
 }
 
+#[derive(Deserialize)]
+struct InboxQuery {
+    #[serde(default)]
+    after: i64,
+    limit: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct InboxPage {
+    messages: Vec<IncomingSms>,
+    next_cursor: i64,
+}
+
+async fn get_inbox(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<InboxQuery>,
+) -> Result<impl IntoResponse> {
+    authenticate(&headers, &state.config)?;
+    let limit = query.limit.unwrap_or(50);
+    if query.after < 0 || !(1..=100).contains(&limit) {
+        return Err(Error::Validation(
+            "after must be nonnegative and limit must be between 1 and 100".into(),
+        ));
+    }
+    let messages = state.db.incoming_sms(query.after, limit).await?;
+    let next_cursor = messages.last().map_or(query.after, |sms| sms.cursor);
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(InboxPage {
+            messages,
+            next_cursor,
+        }),
+    ))
+}
+
 async fn readiness(State(state): State<AppState>) -> Response {
     if !state.metrics.critical_tasks_healthy.load(Ordering::Relaxed) {
         return (StatusCode::SERVICE_UNAVAILABLE, "critical task unavailable").into_response();
@@ -228,6 +265,9 @@ fn validate_job(job: &NewJob, config: &Config) -> Result<()> {
     }
     if job.text.is_empty() {
         return Err(Error::Validation("text must not be empty".into()));
+    }
+    if job.transport == Transport::Udp {
+        crate::transport::validate_udp_text(&job.text)?;
     }
     let gateway = config
         .gateway(&job.gateway)

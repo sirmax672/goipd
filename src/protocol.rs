@@ -93,9 +93,20 @@ impl ParsedPacket {
         if buffer.len() > 65_535 {
             return Err(Error::Protocol("packet exceeds UDP payload limit".into()));
         }
+        // The receive frame ends with the SMS body, which may contain delimiters.
+        let (header, sms_body) = if buffer
+            .split_once(':')
+            .is_some_and(|(kind, _)| kind.eq_ignore_ascii_case("receive"))
+        {
+            buffer
+                .split_once(";msg:")
+                .map_or((buffer, None), |(header, body)| (header, Some(body)))
+        } else {
+            (buffer, None)
+        };
         let mut attributes = BTreeMap::new();
         let mut first_field = None;
-        for field in buffer.split(';') {
+        for field in header.split(';') {
             let (key, value) = field.split_once(':').unwrap_or((field, ""));
             if key.is_empty() {
                 continue;
@@ -153,7 +164,7 @@ impl ParsedPacket {
                 sequence: number("receive"),
                 id: id(),
                 source_number: text("srcnum"),
-                message: text("msg"),
+                message: sms_body.map(str::to_owned),
             }),
             "deliver" => GoipEvent::Deliver(DeliverEvent {
                 sequence: number("deliver"),
@@ -167,7 +178,10 @@ impl ParsedPacket {
         Ok(Self {
             attributes,
             event,
-            raw: sanitize(buffer),
+            raw: match sms_body {
+                Some(body) => format!("{};msg:{body}", sanitize(header)),
+                None => sanitize(header),
+            },
         })
     }
 
@@ -187,7 +201,7 @@ impl ParsedPacket {
             GoipEvent::State(e) => e.sequence.map(|v| format!("STATE {v} OK")),
             GoipEvent::Record(e) => e.sequence.map(|v| format!("RECORD {v} OK")),
             GoipEvent::Hangup(e) => e.sequence.map(|v| format!("HANGUP {v} OK")),
-            GoipEvent::Receive(e) => e.sequence.map(|v| format!("RECEIVE {v} OK")),
+            GoipEvent::Receive(e) => e.sequence.map(|v| format!("RECEIVE {v} OK\n")),
             GoipEvent::Deliver(e) => e.sequence.map(|v| format!("DELIVER {v} OK")),
             GoipEvent::Unsupported(_) => None,
         }
@@ -241,6 +255,18 @@ mod tests {
     }
 
     #[test]
+    fn parses_receive_with_punctuation_and_cyrillic() {
+        let packet = ParsedPacket::parse(
+            "RECEIVE:4;id:g;password:p;srcnum:123;msg:Раз; два: три".as_bytes(),
+        )
+        .unwrap();
+        let GoipEvent::Receive(receipt) = packet.event else {
+            panic!()
+        };
+        assert_eq!(receipt.message.as_deref(), Some("Раз; два: три"));
+    }
+
+    #[test]
     fn parses_all_ack_types_byte_exactly() {
         for (packet, ack) in [
             (
@@ -254,7 +280,7 @@ mod tests {
             ),
             (
                 "RECEIVE:441;id:c1;password:p;srcnum:001;msg:hello:world",
-                "RECEIVE 441 OK",
+                "RECEIVE 441 OK\n",
             ),
             (
                 "DELIVER:429;id:c1;password:p;sms_no:3;state:0;num:001",

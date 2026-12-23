@@ -36,6 +36,28 @@ paths:
           content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } }
         '401': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+  /v1/inbox:
+    get:
+      summary: Poll stored incoming SMS
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: query, name: after, schema: { type: integer, format: int64, minimum: 0, default: 0 } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+      responses:
+        '200':
+          description: Incoming messages and cursor to use on the next request
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [messages, next_cursor]
+                properties:
+                  next_cursor: { type: integer, format: int64 }
+                  messages:
+                    type: array
+                    items: { $ref: '#/components/schemas/IncomingSms' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
   /health/live:
     get: { responses: { '204': { description: Process alive } } }
   /health/ready:
@@ -53,6 +75,16 @@ components:
   securitySchemes:
     bearerAuth: { type: http, scheme: bearer }
   schemas:
+    IncomingSms:
+      type: object
+      required: [cursor, event_id, received_at, gateway, from, text]
+      properties:
+        cursor: { type: integer, format: int64 }
+        event_id: { type: string, format: uuid }
+        received_at: { type: string, format: date-time }
+        gateway: { type: string }
+        from: { type: [string, 'null'] }
+        text: { type: [string, 'null'] }
     NewMessage:
       type: object
       additionalProperties: false
@@ -62,7 +94,10 @@ components:
         line: { type: integer, minimum: 1, maximum: 65535 }
         transport: { type: string, enum: [udp, http] }
         to: { type: string, minLength: 1, maxLength: 64 }
-        text: { type: string, minLength: 1 }
+        text:
+          type: string
+          minLength: 1
+          description: UDP submissions accept up to 3000 UTF-8 bytes.
     Accepted:
       type: object
       required: [id, status]
@@ -77,7 +112,7 @@ components:
         status:
           type: string
           enum: [queued, sending, sent, failed, uncertain]
-          description: An uncertain send was interrupted and may already have been accepted by the gateway.
+          description: The gateway may have accepted an uncertain send before interruption or loss of a reply.
         gateway: { type: string }
         line: { type: integer }
         transport: { type: string, enum: [udp, http] }
