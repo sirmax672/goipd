@@ -129,6 +129,8 @@ pub struct GatewayConfig {
     pub event_password: SecretString,
     pub allowed_sources: Vec<IpAddr>,
     #[serde(default)]
+    pub keepalive_ack: KeepaliveAck,
+    #[serde(default)]
     pub http_login: Option<String>,
     #[serde(default)]
     pub http_password: Option<SecretString>,
@@ -137,6 +139,14 @@ pub struct GatewayConfig {
     #[serde(default = "default_poll_attempts")]
     pub status_poll_attempts: u32,
     pub lines: Vec<LineConfig>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeepaliveAck {
+    #[default]
+    Legacy,
+    Register,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -411,6 +421,7 @@ mod tests {
             host: "127.0.0.1".into(),
             http_base_url: None,
             event_password: "p".into(),
+            keepalive_ack: Default::default(),
             allowed_sources: vec!["127.0.0.1".parse().unwrap()],
             http_login: None,
             http_password: None,

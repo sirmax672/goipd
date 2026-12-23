@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use crate::error::{Error, Result};
+use crate::{
+    config::KeepaliveAck,
+    error::{Error, Result},
+};
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct ParsedPacket {
@@ -195,9 +198,12 @@ impl ParsedPacket {
             .map(String::as_str)
     }
 
-    pub fn ack(&self) -> Option<String> {
+    pub fn ack(&self, keepalive: KeepaliveAck) -> Option<String> {
         match &self.event {
-            GoipEvent::Request(e) => e.sequence.map(|v| format!("req:{v};status:200;")),
+            GoipEvent::Request(e) => e.sequence.map(|v| match keepalive {
+                KeepaliveAck::Legacy => format!("req:{v};status:200;"),
+                KeepaliveAck::Register => format!("reg:{v};status:0;"),
+            }),
             GoipEvent::State(e) => e.sequence.map(|v| format!("STATE {v} OK")),
             GoipEvent::Record(e) => e.sequence.map(|v| format!("RECORD {v} OK")),
             GoipEvent::Hangup(e) => e.sequence.map(|v| format!("HANGUP {v} OK")),
@@ -250,7 +256,14 @@ mod tests {
         };
         assert_eq!(event.imei.as_deref(), Some("0867495023958030"));
         assert_eq!(event.cellinfo.as_deref(), Some("LAC:7E5,CELL ID:5E5B"));
-        assert_eq!(packet.ack().as_deref(), Some("req:27;status:200;"));
+        assert_eq!(
+            packet.ack(KeepaliveAck::Legacy).as_deref(),
+            Some("req:27;status:200;")
+        );
+        assert_eq!(
+            packet.ack(KeepaliveAck::Register).as_deref(),
+            Some("reg:27;status:0;")
+        );
         assert!(!packet.raw.contains("gateway_password"));
     }
 
@@ -290,7 +303,7 @@ mod tests {
             assert_eq!(
                 ParsedPacket::parse(packet.as_bytes())
                     .unwrap()
-                    .ack()
+                    .ack(KeepaliveAck::Legacy)
                     .unwrap(),
                 ack
             );
@@ -300,7 +313,10 @@ mod tests {
     #[test]
     fn last_duplicate_wins_and_invalid_utf8_fails() {
         let packet = ParsedPacket::parse(b"STATE:1;STATE:2;id:x").unwrap();
-        assert_eq!(packet.ack().as_deref(), Some("STATE 2 OK"));
+        assert_eq!(
+            packet.ack(KeepaliveAck::Legacy).as_deref(),
+            Some("STATE 2 OK")
+        );
         assert!(ParsedPacket::parse(&[0xff]).is_err());
     }
 
@@ -309,7 +325,7 @@ mod tests {
         assert!(
             ParsedPacket::parse(b"other:value;id:x;password:p")
                 .unwrap()
-                .ack()
+                .ack(KeepaliveAck::Legacy)
                 .is_none()
         );
     }

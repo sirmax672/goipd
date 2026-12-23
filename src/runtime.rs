@@ -82,7 +82,7 @@ pub async fn run_udp_listener(
             error!(error=%e,"cannot persist gateway event");
             continue;
         }
-        if let Some(ack) = packet.ack()
+        if let Some(ack) = packet.ack(gateway.keepalive_ack)
             && let Err(e) = socket.send_to(ack.as_bytes(), source).await
         {
             error!(error=%e,source=%source,"cannot send ACK");
@@ -168,6 +168,7 @@ mod tests {
                 host: "127.0.0.1".into(),
                 http_base_url: None,
                 event_password: SecretString::from("event-pass"),
+                keepalive_ack: Default::default(),
                 allowed_sources: vec!["127.0.0.1".parse::<IpAddr>().unwrap()],
                 http_login: None,
                 http_password: None,

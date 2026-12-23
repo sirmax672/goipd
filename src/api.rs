@@ -320,6 +320,7 @@ mod tests {
                 host: "127.0.0.1".into(),
                 http_base_url: None,
                 event_password: "pass".into(),
+                keepalive_ack: Default::default(),
                 allowed_sources: vec!["127.0.0.1".parse::<IpAddr>().unwrap()],
                 http_login: None,
                 http_password: None,

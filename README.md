@@ -18,6 +18,8 @@ Configuration comes from `goipd.toml`, or the path in `GOIPD_CONFIG`. Any secret
 
 Secrets may also use `file:/run/secrets/name`. File references are preferred in production; one trailing newline is removed. Production API and webhook secrets must contain at least 32 bytes.
 
+For gateways that expect the documented `reg` keepalive acknowledgement, set `keepalive_ack = "register"` in that gateway's section. The default `legacy` retains the `req` acknowledgement used by other firmware.
+
 ```bash
 curl --fail-with-body http://127.0.0.1:8080/v1/messages \
   -H 'Authorization: Bearer replace-me' \

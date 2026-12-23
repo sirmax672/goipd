@@ -234,6 +234,7 @@ mod tests {
             host: format!("http://{address}"),
             http_base_url: None,
             event_password: SecretString::from("event"),
+            keepalive_ack: Default::default(),
             allowed_sources: vec!["127.0.0.1".parse().unwrap()],
             http_login: Some("admin".into()),
             http_password: Some(SecretString::from("password")),

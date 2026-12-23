@@ -42,6 +42,7 @@ pub fn configure(config: &mut Config) -> Result<()> {
         host: Ipv4Addr::LOCALHOST.to_string(),
         http_base_url: Some(format!("http://{}:{HTTP_PORT}", Ipv4Addr::LOCALHOST)),
         event_password: SecretString::from(EVENT_PASSWORD),
+        keepalive_ack: Default::default(),
         allowed_sources: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
         http_login: Some(HTTP_LOGIN.into()),
         http_password: Some(SecretString::from(SEND_PASSWORD)),
