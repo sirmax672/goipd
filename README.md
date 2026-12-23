@@ -28,7 +28,7 @@ curl --fail-with-body http://127.0.0.1:8080/v1/messages \
   -d '{"gateway":"office","line":1,"transport":"udp","to":"+380000000000","text":"Hello"}'
 ```
 
-Poll `GET /v1/messages/{id}` with the same bearer token. UDP SMS text over 3000 UTF-8 bytes is rejected before queuing. An interrupted send or a reply lost after submission can produce `uncertain` and a `message.status.changed` event. Check whether the gateway accepted the SMS before submitting a new job. Retrying the original request with its `Idempotency-Key` returns the existing job. `GET /health/live`, `GET /health/ready`, and `GET /metrics` are unauthenticated and should be network-restricted. Terminate TLS at a reverse proxy.
+Poll `GET /v1/messages/{id}` with the same bearer token. UDP SMS text over 3000 UTF-8 bytes is rejected before queuing. Each job sends the UDP submission command once. Some firmware requires polling by repeating the submission command, which can send duplicate SMS. If the gateway does not return a final status from the original submission, the job becomes `uncertain` and emits a `message.status.changed` event. Check for delivery before submitting a new job. Retrying the original request with its `Idempotency-Key` returns the existing job. `GET /health/live`, `GET /health/ready`, and `GET /metrics` are unauthenticated and should be network-restricted. Terminate TLS at a reverse proxy.
 
 Poll `GET /v1/inbox?after=0&limit=50` with the same bearer token to read incoming SMS. Each item includes the sender (`from`), `text`, gateway, and receipt time. Store `next_cursor` after processing the whole page and pass it as `after` on the next request. An empty page preserves the cursor. Inbox entries follow the configured event retention period.
 

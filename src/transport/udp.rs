@@ -1,10 +1,10 @@
-use std::{net::SocketAddr, time::Duration};
+use std::net::SocketAddr;
 
 use secrecy::ExposeSecret;
 use serde_json::{Value, json};
 use tokio::{
     net::UdpSocket,
-    time::{Instant, sleep, timeout_at},
+    time::{Instant, timeout_at},
 };
 
 use crate::{
@@ -49,30 +49,14 @@ pub async fn send(job: &Job, gateway: &GatewayConfig, line: &LineConfig) -> Resu
     let submission = format!("SEND {session} 1 {}\n", job.to);
     socket.send(submission.as_bytes()).await?;
     let submission_deadline = Instant::now() + gateway.timeout();
+    // Repeating SEND after WAIT can submit a duplicate on some firmware.
     let reply = async {
         loop {
-            let reply = expect_reply(
-                &socket,
-                &["OK", "WAIT"],
-                &session,
-                submission_deadline,
-                "number",
-            )
-            .await?;
-            let mut fields = reply.split_whitespace();
-            let kind = fields.next();
-            if fields.nth(1) != Some("1") {
-                continue;
-            }
-            if kind == Some("OK") {
+            let reply =
+                expect_reply(&socket, "OK", &session, submission_deadline, "number").await?;
+            if reply.split_whitespace().nth(2) == Some("1") {
                 return Ok(reply);
             }
-            sleep(Duration::from_millis(500)).await;
-            if Instant::now() >= submission_deadline {
-                return Err(Error::Timeout("number"));
-            }
-            // The gateway's WAIT response authorizes polling with the same telephone ID.
-            socket.send(submission.as_bytes()).await?;
         }
     }
     .await;
@@ -119,7 +103,7 @@ async fn send_and_expect(
     socket.send(request).await?;
     expect_reply(
         socket,
-        &[expected],
+        expected,
         session,
         Instant::now() + gateway.timeout(),
         phase,
@@ -129,7 +113,7 @@ async fn send_and_expect(
 
 async fn expect_reply(
     socket: &UdpSocket,
-    expected: &[&str],
+    expected: &str,
     session: &str,
     deadline: Instant,
     phase: &'static str,
@@ -158,7 +142,7 @@ async fn expect_reply(
         if kind == Some("ERROR") {
             return Err(Error::Gateway(response.trim().to_string()));
         }
-        if kind.is_some_and(|kind| expected.contains(&kind)) {
+        if kind == Some(expected) {
             return Ok(response.to_string());
         }
     }
@@ -219,9 +203,15 @@ mod tests {
                             .send_to(format!("WAIT {session} 1\n").as_bytes(), peer)
                             .await
                             .unwrap();
-                        let (size, repeated_peer) = server.recv_from(&mut buffer).await.unwrap();
-                        assert_eq!(repeated_peer, peer);
-                        assert_eq!(&buffer[..size], first.as_bytes());
+                        assert!(
+                            tokio::time::timeout(
+                                std::time::Duration::from_millis(650),
+                                server.recv_from(&mut buffer)
+                            )
+                            .await
+                            .is_err(),
+                            "SEND must never be repeated after WAIT"
+                        );
                         let session = first.split_whitespace().nth(1).unwrap();
                         format!("OK {session} 1\n")
                     }
@@ -240,7 +230,7 @@ mod tests {
             allowed_sources: vec!["127.0.0.1".parse().unwrap()],
             http_login: None,
             http_password: None,
-            timeout_seconds: 1,
+            timeout_seconds: if confirm_submission { 2 } else { 1 },
             status_poll_attempts: 1,
             lines: vec![],
         };
